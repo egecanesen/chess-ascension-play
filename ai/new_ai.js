@@ -1,5 +1,5 @@
-// The trained AI in the browser. This file is loaded twice: by the page (scripts/new_ai.gd adds it when the address says
-// ?ai=new), and as a worker, a thread of its own, so the game never waits while the AI thinks.
+// The trained AI in the browser. This file is loaded twice: by the page (scripts/new_ai.gd adds it unless the
+// address says ?ai=old), and as a worker, a thread of its own, so the game never waits while the AI thinks.
 // The page talks to it through window.newAI:
 //   newAI.state            "loading", "ready" or "failed: <why>"
 //   newAI.ask(id, json)    a position (see scripts/new_ai.gd); newAI.answer turns into {"id", "move", ...} as text
@@ -7,6 +7,7 @@
 	"use strict";
 	const BUDGET = 700;               // milliseconds a move may take
 	const LEAST = 32, MOST = 400;     // positions the network looks at per move, whatever the speed of the device
+	const SLOWEST = 60;               // milliseconds per position; on a slower device the usual AI plays
 
 	if (typeof document !== "undefined") {  // ---------- the page ----------
 		if (window.newAI) return;
@@ -77,13 +78,18 @@
 		const at = ai.ai_memory(numbers.byteLength);
 		new Uint8Array(ai.memory.buffer, at, numbers.byteLength).set(new Uint8Array(numbers));
 		if (!ai.ai_load(at, numbers.byteLength)) throw new Error("new_ai.bin does not fit");
-		// two short searches: the first warms up, the second is the measurement
+		// short searches: the first warms up, the others are the measurement
 		const start = "9,7,8,10,11,8,7,9,6,6,6,6,6,6,6,6," + ".,".repeat(32) + "0,0,0,0,0,0,0,0,3,1,2,4,5,2,1,3,b,1111,(-1, -1)";
 		const plain = { now: start, half: 0, seen: {}, blocked: [], lone: 1, stale: 1, immune: -1 };
 		speed = BUDGET / LEAST;
 		think(plain);
-		const again = think(plain);
-		speed = again.took / again.judged;
+		for (let i = 0; i < 4; i++) {  // the page may be busy starting the game: the best of a few tries counts
+			const again = think(plain);
+			speed = i ? Math.min(speed, again.took / again.judged) : again.took / again.judged;
+			if (speed < SLOWEST / 4) break;
+			await new Promise(go => setTimeout(go, 500));
+		}
+		if (speed > SLOWEST) throw new Error("this device is too slow, " + Math.round(speed) + " ms per position");
 		return `round ${ai.ai_round()}, ${speed.toFixed(1)} ms per position, ${Math.max(LEAST, Math.min(MOST, Math.floor(BUDGET / speed)))} positions per move`;
 	}
 
